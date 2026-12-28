@@ -2024,21 +2024,12 @@ impl OwnedChannelStream {
             Stream::Data => &mut queue.data,
             Stream::Stderr => &mut queue.stderr,
         };
-        // Iterate up to `buf.len()` slots, but stop as soon as `src` empties.
-        // `zip` with `pop_front()` returning `Option<u8>` would shorten the
-        // sequence early on its own; the `while let` form keeps the loop body
-        // panic-free without needing the previous `unwrap()` after a manual
-        // `min` (which assumed `src.len()` couldn't change under our feet).
-        let mut n = 0;
-        for slot in buf.iter_mut() {
-            match src.pop_front() {
-                Some(b) => {
-                    *slot = b;
-                    n += 1;
-                }
-                None => break,
-            }
-        }
+        let n = src.len().min(buf.len());
+        let (front, back) = src.as_slices();
+        let split = front.len().min(n);
+        buf[..split].copy_from_slice(&front[..split]);
+        buf[split..n].copy_from_slice(&back[..n - split]);
+        src.drain(..n);
         n
     }
 
@@ -2446,6 +2437,23 @@ mod tests {
         assert_eq!(n, 2);
         assert_eq!(&buf[..2], b"hi");
         assert!(q.data.is_empty());
+    }
+
+    #[test]
+    fn drain_into_wrapped_queue() {
+        let mut q = ChannelQueue {
+            data: VecDeque::with_capacity(8),
+            ..ChannelQueue::default()
+        };
+        q.data.extend(std::iter::repeat_n(0, q.data.capacity() - 2));
+        q.data.drain(..q.data.len() - 1);
+        q.data.extend(b"wrapped");
+        assert!(!q.data.as_slices().1.is_empty(), "queue must wrap");
+        let mut buf = [0u8; 6];
+        let n = OwnedChannelStream::drain_into(&mut q, Stream::Data, &mut buf);
+        assert_eq!(n, 6);
+        assert_eq!(&buf, b"\0wrapp");
+        assert_eq!(q.data, b"ed".to_vec());
     }
 
     #[test]
